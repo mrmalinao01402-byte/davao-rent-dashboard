@@ -1,0 +1,285 @@
+---
+title: "Davao City Rent Price Index Dashboard: Descriptive and Inferential Statistics"
+format: dashboard
+jupyter: python3
+---
+
+```{python}
+#| label: setup
+#| include: false
+import numpy as np
+import pandas as pd
+from scipy import stats
+from plotnine import (ggplot, aes, geom_line, geom_col, geom_histogram,
+                      geom_hline, labs, theme_minimal, theme, element_text,
+                      scale_x_datetime, scale_color_manual,
+                      scale_linetype_manual)
+
+# ---------- Data ----------
+# CPI for actual rentals for housing (COICOP 04.1), City of Davao, 2018=100
+# Source: Philippine Statistics Authority (OpenSTAT) via LiveDavao Open Data
+# (CC BY 4.0). Monthly, January 2018 to October 2026.
+values = (
+    [97.0] * 5 + [97.9, 99.2, 99.2] + [104.7] * 4        # 2018
+    + [104.7] * 12                                         # 2019
+    + [104.7] * 12                                         # 2020
+    + [104.7] * 2 + [105.4] * 10                           # 2021
+    + [105.4] * 6 + [105.9] + [107.0] * 5                  # 2022
+    + [107.0] + [109.7] * 4 + [109.9, 111.0] + [112.2] * 5 # 2023
+    + [112.2] * 9 + [112.8] * 3                            # 2024
+    + [112.8] * 10 + [113.5] * 2                           # 2025
+    + [114.1] * 2 + [115.2] * 8                            # 2026 (Jan-Oct)
+)
+dates = pd.date_range("2018-01-01", periods=len(values), freq="MS")
+df = pd.DataFrame({"date": dates, "cpi_rent": values})
+n = len(df)
+df["t"] = np.arange(n)
+df["year"] = df["date"].dt.year
+df["mom_pct"] = df["cpi_rent"].pct_change() * 100
+df["yoy_pct"] = df["cpi_rent"].pct_change(12) * 100
+
+c = df["cpi_rent"]
+mom = df["mom_pct"].dropna()
+
+colors = {"purple": "#7B2CBF", "blue": "#1F77B4", "orange": "#FF8C00"}
+base_theme = theme_minimal() + theme(
+    plot_title=element_text(size=12, weight="bold"),
+    figure_size=(6, 3.6),
+)
+
+def p_text(p):
+    return "p < 0.001" if p < 0.001 else f"p = {p:.3f}"
+
+def fmt_p(p):
+    return "< 0.001" if p < 0.001 else f"{p:.3f}"
+
+def decide(p):
+    return "Reject H0 (significant)" if p < 0.05 else "Fail to reject H0"
+
+# ---------- Descriptive statistics ----------
+first_val, last_val = c.iloc[0], c.iloc[-1]
+first_lbl = df["date"].iloc[0].strftime("%b %Y")
+last_lbl = df["date"].iloc[-1].strftime("%b %Y")
+total_pct = (last_val / first_val - 1) * 100
+cagr = ((last_val / first_val) ** (12 / (n - 1)) - 1) * 100
+
+n_up = int((mom > 1e-9).sum())
+n_down = int((mom < -1e-9).sum())
+n_flat = int(np.isclose(mom, 0).sum())
+
+rows = [
+    ("Months observed", f"{n}"),
+    ("Period", f"{first_lbl} to {last_lbl}"),
+    ("Mean index", f"{c.mean():.1f}"),
+    ("Median index", f"{c.median():.1f}"),
+    ("Std. deviation", f"{c.std():.2f}"),
+    ("Minimum", f"{c.min():.1f}"),
+    ("Maximum", f"{c.max():.1f}"),
+    ("Range", f"{c.max() - c.min():.1f}"),
+    ("Skewness", f"{stats.skew(c):.2f}"),
+    ("Months with a rise", f"{n_up}"),
+    ("Months with no change", f"{n_flat}"),
+    ("Months with a decline", f"{n_down}"),
+]
+desc_table = pd.DataFrame(rows, columns=["Statistic", "Value"]).set_index("Statistic")
+
+annual = df.groupby("year")["cpi_rent"].mean().round(1).reset_index()
+annual["growth_pct"] = annual["cpi_rent"].pct_change() * 100
+labels = [str(y) for y in annual["year"]]
+labels[-1] = labels[-1] + "*"
+annual["year_label"] = pd.Categorical(labels, categories=labels, ordered=True)
+best = annual["growth_pct"].idxmax()
+worst = annual["growth_pct"].iloc[1:].idxmin()
+
+# ---------- Inferential statistics ----------
+# 1) Linear trend (OLS regression of index on time)
+lr = stats.linregress(df["t"], c)
+df["fitted"] = lr.intercept + lr.slope * df["t"]
+slope_year = lr.slope * 12
+tcrit = stats.t.ppf(0.975, n - 2)
+ci_lo = (lr.slope - tcrit * lr.stderr) * 12
+ci_hi = (lr.slope + tcrit * lr.stderr) * 12
+t_slope = lr.slope / lr.stderr
+
+# 2) Spearman rank correlation with time (monotonic trend)
+rho, p_sp = stats.spearmanr(df["t"], c)
+
+# 3) One-sample t-test: is the mean monthly % change different from 0?
+t1, p1 = stats.ttest_1samp(mom, 0.0)
+mean_mom = mom.mean()
+mom_lo, mom_hi = stats.t.interval(0.95, len(mom) - 1, loc=mean_mom,
+                                  scale=stats.sem(mom))
+
+# 4) Mann-Whitney U: monthly % change before 2022 vs 2022 onward
+before = df.loc[df["date"] < pd.Timestamp("2022-01-01"), "mom_pct"].dropna()
+after = df.loc[df["date"] >= pd.Timestamp("2022-01-01"), "mom_pct"].dropna()
+u_stat, p_u = stats.mannwhitneyu(before, after, alternative="two-sided")
+
+tests = pd.DataFrame({
+    "Test": ["Linear trend (regression)", "Spearman trend",
+             "One-sample t-test", "Mann-Whitney U"],
+    "Question": ["Is there a linear trend in the rent index?",
+                 "Is the index monotonically related to time?",
+                 "Is the average monthly change different from 0?",
+                 "Do monthly changes differ before vs after 2022?"],
+    "Statistic": [f"t({n - 2}) = {t_slope:.1f}",
+                  f"rho = {rho:.3f}",
+                  f"t({len(mom) - 1}) = {t1:.2f}",
+                  f"U = {u_stat:,.0f}"],
+    "p-value": [fmt_p(lr.pvalue), fmt_p(p_sp), fmt_p(p1), fmt_p(p_u)],
+    "Decision (alpha = 0.05)": [decide(lr.pvalue), decide(p_sp),
+                                decide(p1), decide(p_u)],
+}).set_index("Test")
+
+# ---------- Plot data ----------
+plot_df = pd.concat([
+    df[["date"]].assign(value=df["cpi_rent"], Series="Observed index"),
+    df[["date"]].assign(value=df["fitted"], Series="Linear trend"),
+])
+mom_df = pd.DataFrame({"mom_pct": mom})
+yoy_df = df.dropna(subset=["yoy_pct"])
+```
+
+## Row {height=14%}
+
+```{python}
+#| content: valuebox
+#| title: "Latest Rent Index (2018 = 100)"
+dict(icon="house", color="#7B2CBF", value=f"{last_val:.1f}")
+```
+
+```{python}
+#| content: valuebox
+#| title: "Total Rise Since Jan 2018"
+dict(icon="graph-up-arrow", color="#1F77B4", value=f"{total_pct:+.1f}%")
+```
+
+```{python}
+#| content: valuebox
+#| title: "Average Yearly Growth (CAGR)"
+dict(icon="percent", color="#FF8C00", value=f"{cagr:.1f}%")
+```
+
+```{python}
+#| content: valuebox
+#| title: "Trend (Index Points per Year)"
+dict(icon="arrow-up-right", color="#7B2CBF", value=f"{slope_year:+.2f}")
+```
+
+```{python}
+#| content: valuebox
+#| title: "Months With a Rise"
+dict(icon="calendar-check", color="#1F77B4", value=f"{n_up} of {len(mom)}")
+```
+
+## Row {height=30%}
+
+### Descriptive Statistics: Rent Index {width=35%}
+
+```{python}
+desc_table
+```
+
+```{python}
+#| output: asis
+side = "above" if c.mean() > 100 else "below"
+print(f"**Interpretation:** The index averaged {c.mean():.1f} (median {c.median():.1f}, SD {c.std():.1f}), so rents paid were on average {abs(c.mean() - 100):.1f}% {side} the 2018 base. Most months show no change, which is typical of rents tied to leases.")
+```
+
+### Rent Index Over Time with Linear Trend
+
+```{python}
+(
+    ggplot(plot_df, aes("date", "value", color="Series", linetype="Series"))
+    + geom_line(size=1.1)
+    + scale_color_manual(values={"Observed index": colors["purple"],
+                                 "Linear trend": colors["orange"]})
+    + scale_linetype_manual(values={"Observed index": "solid",
+                                    "Linear trend": "dashed"})
+    + scale_x_datetime(date_breaks="2 years", date_labels="%Y")
+    + labs(title="Davao City Rent Index (2018 = 100)", x="Year",
+           y="Rent index", color="Series", linetype="Series")
+    + base_theme
+)
+```
+
+```{python}
+#| output: asis
+sig = "statistically significant" if p_sp < 0.05 else "not statistically significant"
+print(f"**Interpretation:** The index rose from {first_val:.1f} in {first_lbl} to {last_val:.1f} in {last_lbl}, an increase of {total_pct:.1f}% (about {cagr:.1f}% per year). The linear trend adds about {slope_year:.2f} index points per year (95% CI {ci_lo:.2f} to {ci_hi:.2f}; R-squared = {lr.rvalue**2:.2f}, {p_text(lr.pvalue)}), and Spearman's rho with time is {rho:.2f} ({p_text(p_sp)}), so the upward trend is {sig}.")
+```
+
+## Row {height=27%}
+
+### Annual Average Rent Index
+
+```{python}
+(
+    ggplot(annual, aes("year_label", "cpi_rent"))
+    + geom_col(fill=colors["blue"])
+    + labs(title="Annual Average Rent Index", x="Year (* = Jan to Oct only)",
+           y="Average index (2018 = 100)")
+    + base_theme
+)
+```
+
+```{python}
+#| output: asis
+by, wy = int(annual.loc[best, "year"]), int(annual.loc[worst, "year"])
+print(f"**Interpretation:** Growth in the annual average was largest in {by} ({annual.loc[best, 'growth_pct']:.1f}%) and smallest in {wy} ({annual.loc[worst, 'growth_pct']:.1f}%). The 2018 average is the base of 100, and the 2026 figure covers January to October only.")
+```
+
+### Distribution of Monthly Changes
+
+```{python}
+(
+    ggplot(mom_df, aes("mom_pct"))
+    + geom_histogram(bins=20, fill=colors["orange"], color="white")
+    + labs(title="Month-over-Month Change in Rent Index",
+           x="Monthly change (%)", y="Number of months")
+    + base_theme
+)
+```
+
+```{python}
+#| output: asis
+verb = "rejects" if p1 < 0.05 else "does not reject"
+print(f"**Interpretation:** {n_flat} of {len(mom)} months ({n_flat / len(mom) * 100:.0f}%) show no change, while {n_up} show a rise. The average monthly change is {mean_mom:.2f}% (95% CI {mom_lo:.2f}% to {mom_hi:.2f}%), and a one-sample t-test {verb} the null hypothesis of zero average change ({p_text(p1)}).")
+```
+
+## Row {height=29%}
+
+### Year-over-Year Change in Rent Index
+
+```{python}
+(
+    ggplot(yoy_df, aes("date", "yoy_pct"))
+    + geom_line(color=colors["purple"], size=1.1)
+    + geom_hline(yintercept=0, linetype="dashed", color="gray")
+    + scale_x_datetime(date_breaks="1 year", date_labels="%Y")
+    + labs(title="Year-over-Year Change in Rent Index",
+           x="Year", y="Change from same month last year (%)")
+    + base_theme
+)
+```
+
+```{python}
+#| output: asis
+pk = yoy_df.loc[yoy_df["yoy_pct"].idxmax()]
+lt = yoy_df.iloc[-1]
+print(f"**Interpretation:** Year-over-year rent inflation peaked at {pk['yoy_pct']:.1f}% in {pk['date'].strftime('%b %Y')} and was {lt['yoy_pct']:.1f}% in {lt['date'].strftime('%b %Y')}. The index moves in steps, so year-over-year changes jump when a new increase enters or leaves the 12-month window.")
+```
+
+### Summary of Hypothesis Tests {width=45%}
+
+```{python}
+tests
+```
+
+```{python}
+#| output: asis
+d = "differ" if p_u < 0.05 else "do not differ significantly"
+print(f"**Interpretation:** Mean monthly change was {before.mean():.2f}% before 2022 and {after.mean():.2f}% from 2022 onward; a Mann-Whitney test finds that the two periods {d} ({p_text(p_u)}).")
+print()
+print("**Notes:** All tests use alpha = 0.05, and H0 is the null hypothesis of no trend or no difference. Monthly index values are autocorrelated, so the trend p-values are indicative only. The index measures changes in rents paid by existing tenants, not peso rent levels. Source: Philippine Statistics Authority (OpenSTAT) via LiveDavao Open Data, CC BY 4.0.")
+```
